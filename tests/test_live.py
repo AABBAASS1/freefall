@@ -242,25 +242,36 @@ def test_make_backend_resolves_openrouter_realtime(monkeypatch):
     assert b.model == "google/gemini-live-1"
     assert b.base_url == "https://openrouter.ai/api/alpha"
     assert b.transcribe is None
+    # live.state.provider echoes back b.name ("openrouter-realtime:<model>",
+    # OpenAIRealtimeBackend's "<vendor>-realtime:" convention), so that must
+    # also resolve, not just the "openrouter:" spec the user typed (#2613 review).
+    assert make_backend(b.name, cfg).model == "google/gemini-live-1"
 
 
 def test_openrouter_realtime_reports_access_denied_instead_of_falling_back(monkeypatch):
     from websockets.exceptions import InvalidStatus
     from websockets.http11 import Response
 
-    from freefall.live.openrouter import OpenRouterRealtimeBackend
     from freefall.providers.base import ProviderError
 
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    cfg = Config()
     cm = AsyncMock()
     cm.__aenter__.side_effect = InvalidStatus(Response(403, "Forbidden", {}))
-    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+    connect = Mock(return_value=cm)
+    monkeypatch.setattr("freefall.live.openai.connect", connect)
 
     async def run():
-        b = OpenRouterRealtimeBackend(api_key="k")
+        # Through the factory, not the bare class, so this exercises the real
+        # OpenRouter URL and config (no input transcription), not OpenAI's
+        # defaults (#2613 review: the direct-construction version of this
+        # test asserted against wss://api.openai.com/...).
+        b = make_backend("openrouter:google/gemini-live-1", cfg)
         with pytest.raises(ProviderError, match="alpha"):
             await b.connect("sys", [])
 
     asyncio.run(run())
+    assert connect.call_args.args[0] == "wss://openrouter.ai/api/alpha/realtime?model=google%2Fgemini-live-1"
     # No same-company fallback is configured for openrouter: the caller sees
     # this error rather than a silent retry on another model.
     assert fallbacks("openrouter:google/gemini-live-1") == ()
